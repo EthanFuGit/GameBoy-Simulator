@@ -1,0 +1,23 @@
+﻿# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+
+# ROMs (large binary files, not source)
+roms/
+
+# Saves
+saves/
+
+# OS
+Thumbs.db
+.DS_Store
+*.zip
