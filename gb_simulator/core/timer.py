@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from gb_simulator.core.memory import Memory
 
 from gb_simulator.models.constants import TIMER_FREQUENCIES
+from gb_simulator.models.enums import InterruptType
 
 
 class Timer:
@@ -46,6 +47,7 @@ class Timer:
                 if tima > 0xFF:
                     tma = self.memory.read_byte(0xFF06)
                     self.memory.write_byte_internal(0xFF05, tma)
+                    self.memory.set_interrupt_flag(InterruptType.TIMER)
                     self.interrupt_pending = True
                 else:
                     self.memory.write_byte_internal(0xFF05, tima)

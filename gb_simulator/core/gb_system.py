@@ -50,11 +50,13 @@ class GBSystem:
             # Phase 1: Handle interrupts
             interrupt_cycles = self.cpu.handle_interrupts()
             if interrupt_cycles > 0:
+                full_intr = self.cpu._last_total  # 20 T-cycles (5 M-cycles)
+                # External cycles: remaining after internal stepping
                 self.ppu.step(interrupt_cycles)
-                self.apu.step(interrupt_cycles)
+                self.apu.step(full_intr)
                 self.timer.step(interrupt_cycles)
                 self.memory.dma_step(interrupt_cycles)
-                cycles_this_frame += interrupt_cycles
+                cycles_this_frame += full_intr
                 continue
 
             # Phase 2: CPU executes one instruction.

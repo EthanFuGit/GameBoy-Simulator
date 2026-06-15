@@ -43,6 +43,7 @@ class CPU:
         # EI's delay defers IME enable to END of THIS instruction,
         # iff the delay flag was set at START. DI cancels via _di_cancel.
         ime_enable_at_end = self.ei_delay
+        self.ei_delay = False  # Consume: only applies to this one instruction
         self._di_cancel = False
 
         self._int_cycles = 0
@@ -61,22 +62,34 @@ class CPU:
         return total - self._int_cycles
 
     def handle_interrupts(self) -> int:
-        """Check and handle pending interrupts. Returns cycles consumed."""
+        """Check and handle pending interrupts. Returns T-cycles NOT already
+        stepped in subsystems (external cycles for gb_system to step)."""
         if not self.ime and not self.halted:
             return 0
+
+        self._int_cycles = 0
 
         ie = self.memory.read_byte(0xFFFF)
         if_ = self.memory.read_byte(0xFF0F)
         pending = ie & if_ & 0x1F
 
-        # HALT wake-up: exits on ANY pending interrupt, not just enabled ones
+        # HALT wake-up behavior depends on IME:
+        # - IME=0: wake on ANY pending interrupt (if_ & 0x1F != 0)
+        # - IME=1: wake only on ENABLED interrupt (pending != 0), then service it
         if self.halted:
-            if if_ & 0x1F:  # Any interrupt requested wakes from HALT
-                self.halted = False
-                # halt_bug is ONLY set in the HALT opcode handler (0x76)
-                # when an interrupt was already pending at HALT time.
-                return 4
-            return 4  # Stay halted, consume 1 M-cycle
+            if self.ime:
+                # IME=1: only wake for enabled interrupts, then service
+                if pending != 0:
+                    self.halted = False
+                    # Fall through to interrupt dispatch below
+                else:
+                    return 4  # Stay halted
+            else:
+                # IME=0: wake on any interrupt request
+                if if_ & 0x1F:
+                    self.halted = False
+                    return 4  # Woke up, but IME=0 so no interrupt serviced
+                return 4  # Stay halted
 
         if pending == 0:
             return 0
@@ -89,15 +102,70 @@ class CPU:
                      InterruptType.TIMER, InterruptType.SERIAL, InterruptType.JOYPAD):
             if pending & (1 << irq.value):
                 self._service_interrupt(irq)
-                return 20  # Interrupt handling takes 20 T-cycles
+                # Interrupt dispatch: 5 M-cycles = 20 T-cycles total.
+                # _push_word inside _service_interrupt already called step_int
+                # for 2 M-cycles (reads). Return remaining external cycles.
+                self._last_total = 20
+                return 20 - self._int_cycles
 
         return 0
 
     def _service_interrupt(self, irq: InterruptType) -> None:
-        """Service a single interrupt."""
+        """Service a single interrupt. Handles IE push edge case where
+        the stack pointer points to IE register ($FFFF) during PC push,
+        which can cancel or redirect the interrupt dispatch."""
         self.ime = False
+
+        # Push PC high byte (SP-1). If this address is $FFFF (IE register),
+        # the IE value changes and may cancel/redirect the interrupt.
+        sp_after_high = (self.reg.sp - 1) & 0xFFFF
+        pc_high = (self.reg.pc >> 8) & 0xFF
+        self._write_byte(sp_after_high, pc_high)
+
+        # Check if IE was overwritten by the high byte push
+        if sp_after_high == 0xFFFF:
+            ie_after = self.memory.read_byte(0xFFFF)
+            if_after = self.memory.read_byte(0xFF0F)
+            pending_after = ie_after & if_after & 0x1F
+
+            if not (ie_after & (1 << irq.value)):
+                # The dispatched interrupt was disabled mid-dispatch.
+                # Check if another enabled interrupt is pending.
+                if pending_after:
+                    # Another interrupt takes over (e.g. IE push cleared
+                    # VBLANK but kept STAT). Redirect to highest priority.
+                    priority = (InterruptType.VBLANK, InterruptType.LCD_STAT,
+                                InterruptType.TIMER, InterruptType.SERIAL,
+                                InterruptType.JOYPAD)
+                    for new_irq in priority:
+                        if pending_after & (1 << new_irq.value):
+                            irq = new_irq
+                            break
+                    else:
+                        # Should not happen since pending_after > 0
+                        irq = None
+
+            if irq is None or not (ie_after & (1 << irq.value)):
+                # No valid interrupt remains. Cancel dispatch.
+                # Do NOT clear IF ??no interrupt was serviced.
+                sp_after_low = (sp_after_high - 1) & 0xFFFF
+                self._write_byte(sp_after_low, self.reg.pc & 0xFF)
+                self.reg.sp = sp_after_low
+                self.reg.pc = 0x0000
+                return
+
+        # Interrupt is confirmed: clear the IF flag for the dispatched interrupt
         self.memory.clear_interrupt_flag(irq)
-        self._push_word(self.reg.pc)
+
+        # Push PC low byte (SP-2)
+        sp_after_low = (sp_after_high - 1) & 0xFFFF
+        self._write_byte(sp_after_low, self.reg.pc & 0xFF)
+        self.reg.sp = sp_after_low
+
+        # Note: if SP was $0001, the low byte push goes to $FFFF (IE).
+        # On real hardware, this is too late to cancel the dispatch.
+        # The original vector is used regardless.
+
         self.reg.pc = 0x0040 + irq.value * 8
 
     # ============================================================

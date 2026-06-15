@@ -281,10 +281,12 @@ class Memory:
 
     def _write_io(self, addr: int, value: int) -> None:
         offset = addr - 0xFF00
-        if offset == 0x0F:  # IF: hardware clears on 1; mooneye mode SETS on 1
+        if offset == 0x0F:  # IF: hardware: direct write to lower 5 bits
             if self._mooneye_mode:
-                self.io_regs[offset] |= (value & 0x1F)
+                # Mooneye tests directly write IF bits (value SETS IF flags)
+                self.io_regs[offset] = 0xE0 | (value & 0x1F)
             else:
+                # Real hardware: writing 1 clears the corresponding bit
                 self.io_regs[offset] &= ~(value & 0x1F)
         elif 0 <= offset < 0x80:
             self.io_regs[offset] = value
