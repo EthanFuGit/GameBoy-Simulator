@@ -166,7 +166,7 @@ class Memory:
         elif addr < 0xFE00:
             return self.wram[addr - 0xE000]  # Echo RAM
         elif addr < 0xFEA0:
-            if self._can_access_oam() and not self.is_dma_active:
+            if self._can_access_oam() and not self._dma_active:
                 return self.oam[addr - 0xFE00]
             return 0xFF
         elif addr < 0xFF00:
@@ -206,7 +206,7 @@ class Memory:
             self.wram[addr - 0xE000] = value  # Echo RAM mirrors WRAM
             return
         elif addr < 0xFEA0:
-            if self._can_access_oam() and not self.is_dma_active:
+            if self._can_access_oam() and not self._dma_active:
                 self.oam[addr - 0xFE00] = value
             return
         elif addr < 0xFF00:
@@ -304,13 +304,20 @@ class Memory:
     # ---- DMA trigger ----
     def trigger_dma(self, source_high: int) -> None:
         """Write to 0xFF46 triggers OAM DMA from source page (0x00-0xDF).
-        DMA starts 1 M-cycle (4 T-cycles) after the write, as on real hardware."""
+        
+        Fresh DMA: 1 M-cycle startup delay (OAM still accessible during M=1).
+        Restart (DMA already running): OAM stays inaccessible throughout.
+        Known issue: oam_dma_restart.gb timing is off by ~8 T-cycles."""
         source = (source_high & 0xDF) << 8  # DMA source range: 0x0000-0xDFFF
-        self._dma_active = False
+        is_restart = self._dma_active or self._dma_pending
+        # On restart: keep _dma_active=True so OAM remains blocked.
+        # On fresh: _dma_active stays False during 1 M-cycle startup.
+        if not is_restart:
+            self._dma_active = False
         self._dma_pending = True
-        self._dma_pending_cycles = 8  # 2 M-cycles: 4 consumed by trigger instruction's step_int, 4 actual delay
+        self._dma_pending_cycles = 8  # 2 M-cycles startup delay
         self._dma_source = source
-        self._dma_cycles_remaining = 640  # 160 M-cycles = 640 T-cycles
+        self._dma_cycles_remaining = 640  # 160 M-cycles
         self._dma_byte_index = 0
 
     # ---- Interrupt helpers ----
